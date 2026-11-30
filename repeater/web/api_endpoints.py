@@ -7272,6 +7272,11 @@ class APIEndpoints:
             logger.error(f"Error getting identity: {e}")
             return self._error(e)
 
+    def _identity_config_error(self):
+        """Why the next start would refuse the identities in ``self.config``, or None."""
+        check = getattr(self.daemon_instance, "identity_config_error", None)
+        return check(self.config) if callable(check) else None
+
     def _identity_name_taken(self, name: str, skip: tuple = None) -> bool:
         """Whether another identity already uses ``name``.
 
@@ -7489,6 +7494,29 @@ class APIEndpoints:
 
                 room_servers.append(new_identity)
                 self.config["identities"]["room_servers"] = room_servers
+
+            # Refuse anything the next start would refuse. A generated key that
+            # happens to share its one-byte prefix with another identity of the
+            # same class is simply replaced.
+            config_error = self._identity_config_error()
+            attempts = 0
+            while config_error and key_was_generated and attempts < 64:
+                from repeater.keygen import generate_meshcore_keypair
+
+                attempts += 1
+                _, private_key = generate_meshcore_keypair()
+                identity_key = private_key[:32].hex()
+                new_identity["identity_key"] = identity_key
+                config_error = self._identity_config_error()
+            if config_error:
+                if identity_type == "companion":
+                    if previous_identities is None:
+                        self.config.pop("identities", None)
+                    else:
+                        self.config["identities"] = previous_identities
+                else:
+                    self.config["identities"]["room_servers"].remove(new_identity)
+                return self._error(f"{config_error}. No change was made.")
 
             # Publish companion changes only if persistence succeeds.
             try:
@@ -7752,6 +7780,10 @@ class APIEndpoints:
                 companions = list(companions)
                 companions[identity_index] = identity
                 self.config["identities"]["companions"] = companions
+                config_error = self._identity_config_error()
+                if config_error:
+                    self.config["identities"]["companions"] = previous_companions
+                    return self._error(f"{config_error}. No change was made.")
                 try:
                     saved = self.config_manager.save_to_file()
                 except Exception:
@@ -7870,6 +7902,9 @@ class APIEndpoints:
             # Save to config
             room_servers[identity_index] = identity
             self.config["identities"]["room_servers"] = room_servers
+            config_error = self._identity_config_error()
+            if config_error:
+                return refuse(f"{config_error}. No change was made.")
 
             class _SaveFailed(Exception):
                 pass

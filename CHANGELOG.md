@@ -4,6 +4,17 @@ Fork-specific changes to OpenHop Repeater. Upstream changes are in upstream's hi
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-11-30
+
+### Fixed
+
+- **Status requests no longer fail after about a day of uptime.** The reply packs MeshCore's `RepeaterStats`, whose duplicate counters are 16-bit, but HydraHop passed its unbounded counters. A bridge counts every copy a sibling radio hears as a flood duplicate (about 2,400 an hour on the Pi), so `n_flood_dups` passed 65535 roughly 30 hours after a restart, and from then on every status request raised in `struct.pack` and got no reply (meshwatch: "no status response" on BD6E from 27 Nov). Counters now wrap like the firmware's C integers and signal readings are clamped.
+- **Traffic between a co-hosted companion and this node stays off the air.** A packet addressed by full public key to the repeater, a room server, or a companion the loopback reaches is now delivered locally without an RF transmission. Before, a companion polling its own repeater sent the login, the request and the replies over the air (about 1.7 s of airtime per status poll). Packets whose destination is only known by its one-byte hash are still transmitted.
+
+### Changed
+
+- **Core pin** moves to `18c96e0` (hydrahop-v1.10.1): failing request handlers are logged at ERROR with a traceback.
+
 ## [1.10.0] - 2026-11-26
 
 ### Added

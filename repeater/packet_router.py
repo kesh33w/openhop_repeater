@@ -129,6 +129,17 @@ def _drop_reason_from_recent_packets(handler, packet) -> str | None:
     return None
 
 
+def _payload_type_name(ptype) -> str:
+    names = {
+        ProtocolRequestHandler.payload_type(): "REQ",
+        LoginResponseHandler.payload_type(): "RESPONSE",
+        TextMessageHandler.payload_type(): "TXT_MSG",
+        LoginServerHandler.payload_type(): "ANON_REQ",
+        ProtocolResponseHandler.payload_type(): "PATH",
+    }
+    return names.get(ptype, f"type 0x{ptype:02x}" if isinstance(ptype, int) else "packet")
+
+
 class PacketRouter:
     PRIVATE_PEER_ROUTING_VERSION = 1
 
@@ -527,11 +538,28 @@ class PacketRouter:
                 wait_crc = expected_crc if expected_crc is not None else packet.get_crc()
                 ack_reservation = self._reserve_ack(dispatcher, wait_crc)
 
+            # A packet addressed (by full public key) to an identity this daemon serves
+            # is delivered by the loopback enqueue below; putting it on the air too only
+            # spends airtime (a co-hosted companion polling this repeater sent every
+            # login/REQ/RESPONSE over RF, ~1.7 s per status poll).
+            local_dest = self._local_destination(packet, metadata)
+
             # Serialize injects so one local TX completes before the next runs
             # (avoids duty-cycle or dispatcher races where a later packet goes out first)
             async with self._inject_lock:
-                # Use local_transmission=True to bypass forwarding logic
-                sent = await self.daemon.repeater_handler(packet, metadata, local_transmission=True)
+                if local_dest is not None:
+                    sent = True
+                    logger.info(
+                        "Delivered %s to local %s without RF TX (dest %s)",
+                        _payload_type_name(ptype),
+                        local_dest,
+                        bytes(packet._dest_pubkey)[:4].hex(),
+                    )
+                else:
+                    # Use local_transmission=True to bypass forwarding logic
+                    sent = await self.daemon.repeater_handler(
+                        packet, metadata, local_transmission=True
+                    )
             if not sent:
                 if metadata.get("_repeater_drop_reason") == "TX suppressed: destination duplicate":
                     logger.info("Injected packet suppressed as destination duplicate; no new TX")
@@ -631,6 +659,38 @@ class PacketRouter:
         finally:
             if ack_reservation is not None:
                 self._release_ack_reservation(dispatcher, wait_crc, ack_reservation)
+
+    def _local_destination(self, packet, metadata: dict):
+        """Which local identity an injected packet is addressed to, or None.
+
+        Only packets that carry their full destination key (``_dest_pubkey``, set
+        by PacketBuilder for datagrams, requests, anonymous requests and text
+        messages) qualify: the one-byte dest hash alone can collide with a remote
+        node. Local server identities (this repeater, room servers) are consumed
+        by the loopback's decrypting candidates on every network; a companion
+        bridge only counts when the loopback fan-out would reach it (same network
+        rules, never the originating companion).
+        """
+        dest = getattr(packet, "_dest_pubkey", None)
+        if not isinstance(dest, (bytes, bytearray)) or len(dest) != 32:
+            return None
+        dest = bytes(dest)
+        local = getattr(self.daemon, "local_identity", None)
+        if local is not None and bytes(local.get_public_key()) == dest:
+            return "repeater"
+        manager = getattr(self.daemon, "identity_manager", None)
+        for identity, _config, id_type in getattr(manager, "identities", {}).values():
+            if (
+                identity is not None
+                and id_type != "companion"
+                and bytes(identity.get_public_key()) == dest
+            ):
+                return id_type
+        for bridge in self._companion_bridges_for_packet(packet, metadata).values():
+            identity = getattr(bridge, "_identity", None)
+            if identity is not None and bytes(identity.get_public_key()) == dest:
+                return "companion"
+        return None
 
     @staticmethod
     def _reserve_ack(dispatcher, crc):

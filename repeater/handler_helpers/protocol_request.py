@@ -32,6 +32,21 @@ from openhop_core.protocol.constants import TELEM_PERM_ENVIRONMENT
 logger = logging.getLogger("ProtocolRequestHelper")
 
 
+def _u16(value) -> int:
+    """Wrap like a C uint16_t counter."""
+    return int(value or 0) & 0xFFFF
+
+
+def _u32(value) -> int:
+    """Wrap like a C uint32_t counter."""
+    return int(value or 0) & 0xFFFFFFFF
+
+
+def _i16(value) -> int:
+    """Clamp a signed reading (dBm, SNR×4) into int16_t."""
+    return max(-0x8000, min(0x7FFF, int(value or 0)))
+
+
 class ProtocolRequestHelper:
     """Provides repeater-specific protocol request handlers."""
 
@@ -258,27 +273,31 @@ class ProtocolRequestHelper:
         elif self.radio:
             n_recv_errors = int(getattr(self.radio, "crc_error_count", 0) or 0)
 
-        # Pack 56-byte RepeaterStats (layout matches firmware)
+        # Pack 56-byte RepeaterStats (layout matches firmware). The firmware keeps these
+        # counters in fixed-width C integers that wrap; ours are unbounded Python ints
+        # (a bridge counts every sibling-radio copy as a duplicate and passes 65535
+        # n_flood_dups in about a day). Wrap counters and clamp signal values the same
+        # way so struct.pack never raises and the status reply always goes out.
         stats = struct.pack(
             "<HHhhIIIIIIIIHhHHII",
-            batt,  # battery in mV
+            _u16(batt),  # battery in mV
             0,  # curr_tx_queue_len (TODO)
-            noise_floor,
-            last_rssi,
-            n_packets_recv,
-            n_packets_sent,
-            total_air_time_secs,
-            total_up_time_secs,
-            n_sent_flood,
-            n_sent_direct,
-            n_recv_flood,
-            n_recv_direct,
+            _i16(noise_floor),
+            _i16(last_rssi),
+            _u32(n_packets_recv),
+            _u32(n_packets_sent),
+            _u32(total_air_time_secs),
+            _u32(total_up_time_secs),
+            _u32(n_sent_flood),
+            _u32(n_sent_direct),
+            _u32(n_recv_flood),
+            _u32(n_recv_direct),
             0,  # err_events
-            last_snr,
-            n_direct_dups,
-            n_flood_dups,
-            total_rx_air_time_secs,
-            n_recv_errors,
+            _i16(last_snr),
+            _u16(n_direct_dups),
+            _u16(n_flood_dups),
+            _u32(total_rx_air_time_secs),
+            _u32(n_recv_errors),
         )
 
         logger.debug(

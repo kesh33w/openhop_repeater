@@ -1877,3 +1877,87 @@ class TestFanOutWhileCompanionsChange(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result[0])
         self.assertEqual(delivered, [first, second])
+
+
+class TestLocalDestinationSkipsRf(unittest.IsolatedAsyncioTestCase):
+    """Packets addressed by full key to an identity this daemon serves are not transmitted."""
+
+    def _daemon(self):
+        daemon = _make_daemon()
+        daemon._on_raw_rx_for_companions = AsyncMock()
+        daemon.local_identity = MagicMock()
+        daemon.local_identity.get_public_key.return_value = b"\xbd" * 32
+        room = MagicMock()
+        room.get_public_key.return_value = b"\x5a" * 32
+        companion = MagicMock()
+        companion.get_public_key.return_value = b"\xb0" * 32
+        daemon.identity_manager = MagicMock()
+        daemon.identity_manager.identities = {
+            (0x5A, "server"): (room, {}, "room_server"),
+            (0xB0, "companion"): (companion, {}, "companion"),
+        }
+        return daemon
+
+    async def test_request_to_own_repeater_is_delivered_without_rf(self):
+        daemon = self._daemon()
+        router = PacketRouter(daemon)
+        router.enqueue = AsyncMock()
+        pkt = _make_packet(ProtocolRequestHandler.payload_type())
+        pkt._dest_pubkey = b"\xbd" * 32
+
+        ok = await router.inject_packet(pkt, origin_hash="0xb0")
+
+        self.assertTrue(ok)
+        daemon.repeater_handler.assert_not_awaited()  # nothing on the air
+        router.enqueue.assert_awaited_once()  # loopback still delivers it
+        self.assertTrue(pkt._injected_for_tx)
+
+    async def test_request_to_co_hosted_room_server_is_delivered_without_rf(self):
+        daemon = self._daemon()
+        router = PacketRouter(daemon)
+        router.enqueue = AsyncMock()
+        pkt = _make_packet(TextMessageHandler.payload_type())
+        pkt._dest_pubkey = b"\x5a" * 32
+
+        self.assertTrue(await router.inject_packet(pkt, origin_hash="0xb0"))
+        daemon.repeater_handler.assert_not_awaited()
+
+    async def test_reply_to_local_companion_bridge_is_delivered_without_rf(self):
+        daemon = self._daemon()
+        bridge = _make_bridge()
+        bridge._identity = MagicMock()
+        bridge._identity.get_public_key.return_value = b"\xb0" * 32
+        daemon.companion_bridges = {0xB0: bridge}
+        router = PacketRouter(daemon)
+        router.enqueue = AsyncMock()
+        pkt = _make_packet(LoginResponseHandler.payload_type())
+        pkt._dest_pubkey = b"\xb0" * 32
+
+        self.assertTrue(await router.inject_packet(pkt))
+        daemon.repeater_handler.assert_not_awaited()
+
+    async def test_companion_is_not_local_for_its_own_packets(self):
+        """The originating companion never receives its own packet, so it is not a local dest."""
+        daemon = self._daemon()
+        bridge = _make_bridge()
+        bridge._identity = MagicMock()
+        bridge._identity.get_public_key.return_value = b"\xb0" * 32
+        daemon.companion_bridges = {0xB0: bridge}
+        router = PacketRouter(daemon)
+        router.enqueue = AsyncMock()
+        pkt = _make_packet(TextMessageHandler.payload_type())
+        pkt._dest_pubkey = b"\xb0" * 32
+
+        await router.inject_packet(pkt, origin_hash="0xb0")
+        daemon.repeater_handler.assert_awaited_once()
+
+    async def test_remote_or_unkeyed_destination_is_still_transmitted(self):
+        for dest in (b"\xbd" + b"\x00" * 31, None, b"\xbd"):  # hash collision, no key, short
+            daemon = self._daemon()
+            router = PacketRouter(daemon)
+            router.enqueue = AsyncMock()
+            pkt = _make_packet(ProtocolRequestHandler.payload_type())
+            pkt._dest_pubkey = dest
+
+            self.assertTrue(await router.inject_packet(pkt))
+            daemon.repeater_handler.assert_awaited_once()

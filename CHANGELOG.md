@@ -4,6 +4,12 @@ Fork-specific changes to OpenHop Repeater. Upstream changes are in upstream's hi
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-11-30
+
+### Fixed
+
+- **The identity API no longer saves a companion or room server that the next start would refuse.** Creating or updating an identity whose one-byte key prefix clashed with another of the same class (for example two companions starting `F7`) was saved, failed to activate ("Restart required to activate"), and the next restart refused the whole config, so the repeater stayed down until the entry was removed by hand (happened on the Pi on 30 Nov). The API now runs the startup identity check on the changed config before saving and refuses the change with the reason; a key it generated itself is replaced with one whose prefix is free.
+
 ## [1.10.1] - 2026-11-30
 
 ### Fixed

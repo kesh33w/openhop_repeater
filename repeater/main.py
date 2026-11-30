@@ -160,12 +160,16 @@ class RepeaterDaemon:
         _log_buffer.setLevel(log_level)
         root_logger.addHandler(_log_buffer)
 
-    def _configured_identity_specs(self, identity_type: str) -> list[IdentitySpec]:
+    def _configured_identity_specs(
+        self, identity_type: str, config: dict | None = None
+    ) -> list[IdentitySpec]:
         """Build valid configured local identities without registering them.
 
         Invalid optional room-server or companion entries retain the existing
         skip-and-log behavior.  Valid entries are returned for collision
         validation before they can create helper, database, or TCP state.
+        ``config`` defaults to the running config; the identity API passes a
+        candidate config to check it before saving.
         """
         from openhop_core import LocalIdentity
 
@@ -173,7 +177,8 @@ class RepeaterDaemon:
             "room_server": "room_servers",
             "companion": "companions",
         }[identity_type]
-        configs = self.config.get("identities", {}).get(config_key) or []
+        source = self.config if config is None else config
+        configs = (source.get("identities") or {}).get(config_key) or []
         specs = []
 
         for identity_config in configs:
@@ -227,6 +232,28 @@ class RepeaterDaemon:
             )
 
         return specs
+
+    def identity_config_error(self, config: dict) -> str | None:
+        """Why the next start would refuse ``config``'s local identities, or None.
+
+        Runs the same collision check as startup (``validate_specs`` over the
+        repeater, room servers and companions) on a fresh manager, so the
+        identity API can refuse a change before saving it. Without this, a
+        companion whose one-byte key prefix clashed with another was saved,
+        failed to activate ("restart required"), and the next restart refused
+        the whole config.
+        """
+        specs = []
+        local_identity = getattr(self, "local_identity", None)
+        if local_identity is not None:
+            specs.append(IdentitySpec("repeater", local_identity, config, "repeater"))
+        specs += self._configured_identity_specs("room_server", config)
+        specs += self._configured_identity_specs("companion", config)
+        try:
+            IdentityManager(config).validate_specs(specs)
+        except IdentityConfigurationError as error:
+            return str(error)
+        return None
 
     def _preflight_configured_local_identities(self, local_identity) -> None:
         """Validate every configured local identity before stateful setup begins.

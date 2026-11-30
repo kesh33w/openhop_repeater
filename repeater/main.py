@@ -1,5 +1,6 @@
 import asyncio
 import functools
+import hashlib
 import logging
 import math
 import os
@@ -17,6 +18,7 @@ from repeater.agc_sync import AgcIntervalSync
 from repeater.bridge_homes import validate_bridge_homes, validate_companion_home
 from repeater.cad_radio import apply_cad_settings
 from repeater.companion.utils import (
+    COMPANION_RX_LOG_DEDUPE_SECONDS,
     CompanionContactCapacityError,
     CompanionStateLoadError,
     companion_receive_members,
@@ -24,6 +26,7 @@ from repeater.companion.utils import (
     enforce_companion_contact_capacity,
     expand_receive_radio_ids,
     format_companion_bridge_limits,
+    RecentFrames,
     normalize_companion_identity_key,
     parse_companion_bridge_kwargs,
     validate_companion_node_name,
@@ -1499,6 +1502,10 @@ class RepeaterDaemon:
         ``exclude_hash`` skips the frame server for that companion hash; used when
         echoing a companion's own injected TX so it never hears its own transmission.
         OTA RX subscribers leave it unset, so received packets reach every companion.
+
+        Each companion gets a byte-identical frame once per
+        ``COMPANION_RX_LOG_DEDUPE_SECONDS``: several radios on one network hear
+        the same transmission, and apps count every 0x88 frame as a repeat.
         """
         servers = getattr(self, "companion_frame_servers", [])
         if not servers:
@@ -1509,6 +1516,11 @@ class RepeaterDaemon:
         if len(data) + 3 > COMPANION_MAX_PAYLOAD:
             logger.debug("Raw RX log skipped: %s-byte packet exceeds companion frame", len(data))
             return
+        seen = getattr(self, "_companion_rx_log_seen", None)
+        if seen is None:
+            seen = self._companion_rx_log_seen = RecentFrames(COMPANION_RX_LOG_DEDUPE_SECONDS)
+        now = time.monotonic()
+        digest = None
         for fs in servers:
             receive = companion_receive_members(getattr(fs, "bridge", None))
             if filtered_only and receive is None:
@@ -1516,6 +1528,10 @@ class RepeaterDaemon:
             if receive is not None and rx_radio_id not in receive:
                 continue
             if exclude_hash is not None and getattr(fs, "companion_hash", None) == exclude_hash:
+                continue
+            if digest is None:
+                digest = hashlib.sha256(data).digest()
+            if not seen.first_sighting((id(fs), digest), now):
                 continue
             try:
                 fs.push_rx_raw(snr, rssi, data)

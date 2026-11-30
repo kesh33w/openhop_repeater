@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections import OrderedDict
+from collections.abc import Hashable, Mapping
 from typing import Any, Dict, Optional
 
 from openhop_core.companion.constants import DEFAULT_MAX_CONTACTS
@@ -17,6 +18,42 @@ COMPANION_BRIDGE_SETTING_KEYS = frozenset({"max_contacts", "offline_queue_size",
 
 # Settings that must not be applied from config (fixed at openhop_core defaults).
 _COMPANION_IGNORED_BRIDGE_KEYS = frozenset({"max_channels", "adv_type"})
+
+# A byte-identical frame is one transmission heard by several of this node's
+# radios (two antennas on one network) or our own TX-group leg heard by a sibling
+# radio. A firmware companion has one radio and logs each transmission once, so
+# apps count every 0x88 frame as a separate repeat. Copies arrive within a few
+# seconds (antenna skew, TX-group gap up to 1.5 s, airtime, LBT backoff);
+# MeshCore never resends identical bytes that soon, so 8 s loses nothing real.
+COMPANION_RX_LOG_DEDUPE_SECONDS = 8.0
+
+
+class RecentFrames:
+    """First-sighting check for keys within a fixed window (bounded memory)."""
+
+    def __init__(self, window_seconds: float, max_entries: int = 4096) -> None:
+        self.window_seconds = window_seconds
+        self.max_entries = max_entries
+        self._seen: "OrderedDict[Hashable, float]" = OrderedDict()
+
+    def first_sighting(self, key: Hashable, now: float) -> bool:
+        """True the first time ``key`` is seen within the window, then False.
+
+        ``now`` must not go backwards (use a monotonic clock): entries are kept
+        in insertion order and expired from the oldest end.
+        """
+        cutoff = now - self.window_seconds
+        seen = self._seen
+        while seen:
+            oldest_key, oldest_at = next(iter(seen.items()))
+            if oldest_at > cutoff and len(seen) < self.max_entries:
+                break
+            del seen[oldest_key]
+        if key in seen:
+            return False
+        seen[key] = now
+        return True
+
 
 # Contact flag bit 0 marks a favourite (protected from forced-trim eviction).
 _CONTACT_FLAG_FAVOURITE = 0x01

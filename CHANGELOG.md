@@ -4,6 +4,10 @@ Fork-specific changes to OpenHop Repeater. Upstream changes are in upstream's hi
 
 ## [Unreleased]
 
+### Fixed
+
+- **Companion apps no longer count one repeat several times.** Every radio on a network hears the same transmission, and a TX-group leg is heard by its sibling radio, so a virtual companion got the same raw RX frame (0x88) once per antenna. Apps count each 0x88 frame as a repeat, so "Heard 5 repeats" listed only 3 repeaters. Each companion now gets byte-identical frames once per 8 s; copies with a different path still count separately, as on a one-radio firmware companion.
+
 ## [1.10.2] - 2026-11-30
 
 ### Fixed

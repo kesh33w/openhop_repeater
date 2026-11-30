@@ -1605,3 +1605,36 @@ def test_direct_dm_ack_uses_the_clients_known_path_not_flood():
     ack_packet, _delay = scheduled[0]
     assert not ack_packet.is_route_flood()
     assert bytes(ack_packet.path) == b""
+
+
+def test_protocol_request_handle_get_status_wraps_counters_like_firmware():
+    """A bridge's dup counters pass 65535 within a day; the status reply must still be built."""
+    engine = SimpleNamespace(
+        start_time=time.time() - 400_000,
+        rx_count=2**32 + 5,
+        forwarded_count=5,
+        sent_flood_count=2,
+        sent_direct_count=3,
+        recv_flood_count=4,
+        recv_direct_count=1,
+        direct_dup_count=65_536 + 1,
+        flood_dup_count=70_000,
+        airtime_mgr=SimpleNamespace(total_airtime_ms=9300, total_rx_airtime_ms=4200),
+    )
+    radio = SimpleNamespace(
+        get_noise_floor=lambda: -110,
+        get_last_rssi=lambda: -40_000,
+        get_last_snr=lambda: 2.5,
+        crc_error_count=11,
+    )
+    helper = ProtocolRequestHelper(
+        identity_manager=MagicMock(), packet_injector=AsyncMock(), radio=radio, engine=engine
+    )
+
+    data = helper._handle_get_status(client=None, timestamp=0, req_data=b"")
+
+    fields = struct.unpack("<HHhhIIIIIIIIHhHHII", bytes(data))
+    assert fields[3] == -32768  # last_rssi clamped
+    assert fields[4] == 5  # n_packets_recv wrapped
+    assert fields[14] == 1  # n_direct_dups wrapped
+    assert fields[15] == 70_000 - 65_536  # n_flood_dups wrapped

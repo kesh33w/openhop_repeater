@@ -6,7 +6,12 @@ Fork-specific changes to OpenHop Repeater. Upstream changes are in upstream's hi
 
 ### Fixed
 
+- **Messages sent from a companion go out without the random repeat hold-off.** A companion's DMs and channel posts (TXT_MSG, GRP_TXT, GRP_DATA) were held for the same random 0-5 x airtime x `tx_delay_factor` window used for repeating other nodes' packets (0-2 s for a typical message at factor 0.5). MeshCore firmware sends its own messages with no such delay; the window exists so neighbours repeating the same packet don't collide. They now go straight to listen-before-talk. Other local packets (ACKs, adverts, responses) keep the delay.
 - **Companion apps no longer count one repeat several times.** Every radio on a network hears the same transmission, and a TX-group leg is heard by its sibling radio, so a virtual companion got the same raw RX frame (0x88) once per antenna. Apps count each 0x88 frame as a repeat, so "Heard 5 repeats" listed only 3 repeaters. Each companion now gets byte-identical frames once per 8 s; copies with a different path still count separately, as on a one-radio firmware companion.
+
+### Changed
+
+- **Core pin** moves to `523822e` (core branch `fix/companion-send-ack-on-queue`): companion apps get "sent" as soon as a message is queued instead of after it has been transmitted.
 
 ## [1.10.2] - 2026-11-30
 

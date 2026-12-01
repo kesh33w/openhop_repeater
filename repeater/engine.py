@@ -19,9 +19,11 @@ from openhop_core.protocol.constants import (
     PAYLOAD_TYPE_ACK,
     PAYLOAD_TYPE_ADVERT,
     PAYLOAD_TYPE_ANON_REQ,
+    PAYLOAD_TYPE_GRP_DATA,
     PAYLOAD_TYPE_GRP_TXT,
     PAYLOAD_TYPE_MULTIPART,
     PAYLOAD_TYPE_TRACE,
+    PAYLOAD_TYPE_TXT_MSG,
     PH_ROUTE_MASK,
     PH_TYPE_SHIFT,
     ROUTE_TYPE_DIRECT,
@@ -668,8 +670,7 @@ class RepeaterHandler(BaseHandler):
         if local_transmission and allow_local_tx:
             # Mark local packet as seen to prevent duplicate processing when received back
             self.mark_seen(packet, packet_hash=pkt_hash_full)
-            # Calculate transmission delay for local packets
-            delay = self._calculate_tx_delay(packet, snr)
+            delay = self._local_tx_delay(packet, snr)
             result = (packet, delay)
             forwarded_path_hashes = packet.get_path_hashes_hex()
             if logger.isEnabledFor(logging.DEBUG):
@@ -2126,6 +2127,21 @@ class RepeaterHandler(BaseHandler):
         """Reception-quality score in [0, 1] via the shared core scorer
         (MeshCore RadioLibWrappers packetScoreInt)."""
         return packet_score(snr, spreading_factor, packet_len)
+
+    # Messages this node originates (a companion's DM or channel post) go out
+    # without the random retransmit hold-off. MeshCore firmware queues its own
+    # sends with no delay (sendFlood/sendDirect default delay_millis=0); the
+    # 0-5 x airtime x factor window is for repeats, which compete with the other
+    # neighbours that heard the same packet. LBT still runs before every TX.
+    _UNDELAYED_LOCAL_PAYLOAD_TYPES = frozenset(
+        {PAYLOAD_TYPE_TXT_MSG, PAYLOAD_TYPE_GRP_TXT, PAYLOAD_TYPE_GRP_DATA}
+    )
+
+    def _local_tx_delay(self, packet: Packet, snr: float = 0.0) -> float:
+        """TX delay for a packet this node originates (local_transmission)."""
+        if packet.get_payload_type() in self._UNDELAYED_LOCAL_PAYLOAD_TYPES:
+            return 0.0
+        return self._calculate_tx_delay(packet, snr)
 
     def _calculate_tx_delay(self, packet: Packet, snr: float = 0.0) -> float:
 

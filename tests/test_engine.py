@@ -1130,6 +1130,17 @@ class TestPacketScore:
 class TestTxDelay:
     """TX delay: route-aware random window, score adjustment, cap."""
 
+    @pytest.mark.parametrize("payload_type", [0x02, 0x05, 0x06])  # TXT_MSG, GRP_TXT, GRP_DATA
+    def test_own_messages_skip_the_random_hold_off(self, handler, payload_type):
+        handler.tx_delay_factor = 1000.0
+        pkt = _make_flood_packet(payload_type=payload_type)
+        assert handler._local_tx_delay(pkt) == 0.0
+
+    def test_other_local_packets_keep_the_hold_off(self, handler):
+        pkt = _make_flood_packet(payload_type=0x03)  # ACK
+        with patch.object(handler, "_calculate_tx_delay", return_value=0.42):
+            assert handler._local_tx_delay(pkt) == pytest.approx(0.42)
+
     def test_flood_delay_non_negative(self, handler):
         pkt = _make_flood_packet()
         delay = handler._calculate_tx_delay(pkt, snr=0.0)

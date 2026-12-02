@@ -52,7 +52,9 @@ async def test_bot_allowlist_is_same_for_raw_decoded_and_excludes_910():
         allowed = rid in bot._receive_radio_ids
         assert bool(router._companion_bridges_for_packet(packet(), {"rx_radio_id": rid})) == allowed
         fs.push_rx_raw.reset_mock()
-        await RepeaterDaemon._on_raw_rx_for_companions(daemon, b"frame", -90, 5, rx_radio_id=rid)
+        # A distinct frame per radio: identical bytes are logged once per companion.
+        frame = b"frame-" + rid.encode()
+        await RepeaterDaemon._on_raw_rx_for_companions(daemon, frame, -90, 5, rx_radio_id=rid)
         assert fs.push_rx_raw.called == allowed
     p = packet()
     p._injected_origin_hash = "0x01"

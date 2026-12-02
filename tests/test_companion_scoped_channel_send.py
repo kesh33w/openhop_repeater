@@ -80,7 +80,7 @@ async def test_frame_server_subclass_inherits_core_extension_handlers():
     assert frames[0][1:7] == core_constants.OPENHOP_EXTENSION_MARKER
     assert frames[1] == bytes([core_constants.RESP_CODE_OK])
     bridge.send_channel_message.assert_awaited_once_with(
-        1, "hello", timestamp=1234, flood_scope_key=SCOPE_KEY
+        1, "hello", timestamp=1234, flood_scope_key=SCOPE_KEY, queue_only=True
     )
 
 

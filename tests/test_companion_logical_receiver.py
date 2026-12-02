@@ -72,7 +72,10 @@ async def test_raw_and_decoded_share_membership_and_keep_provenance(logical):
         assert bool(router._companion_bridges_for_packet(p, {"rx_radio_id": rid})) == allowed
         assert p._rx_radio_id == rid
         fs.push_rx_raw.reset_mock()
-        await daemon._on_raw_rx_for_companions(b"frame", -90, 5, rx_radio_id=rid)
+        # A distinct frame per radio: identical bytes are logged once per companion.
+        await daemon._on_raw_rx_for_companions(
+            b"frame-" + str(rid).encode(), -90, 5, rx_radio_id=rid
+        )
         assert fs.push_rx_raw.called == allowed
     p._injected_origin_hash = "0x01"
     assert router._companion_bridges_for_packet(p, {"rx_radio_id": "omni909"}) == {}

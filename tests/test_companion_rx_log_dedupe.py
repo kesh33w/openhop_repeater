@@ -75,3 +75,68 @@ def test_recent_frames_window_and_bound():
         assert seen.first_sighting(key, 20.0)
     assert len(seen._seen) == 3
     assert seen.first_sighting("a", 20.0)
+
+
+def _engine_with_own_send(packet, sender, radio_ids=("g3909", "rak909")):
+    from collections import OrderedDict
+
+    from repeater.engine import RepeaterHandler
+
+    engine = object.__new__(RepeaterHandler)
+    engine._recent_own_tx = OrderedDict()
+    engine._fabric_endpoints = lambda: (None, list(radio_ids))
+    handle = engine._note_own_send_started(packet, sender)
+    return engine, handle
+
+
+def _zero_hop_grp_txt():
+    from openhop_core.protocol import Packet
+
+    pkt = Packet()
+    pkt.read_from(bytes.fromhex("1500") + bytes(range(1, 36)))
+    return pkt
+
+
+def test_sibling_radio_hearing_zero_hop_own_send_is_own_echo():
+    pkt = _zero_hop_grp_txt()
+    engine, handle = _engine_with_own_send(pkt, "g3909")
+    raw = pkt.write_to()
+    assert engine.is_own_echo_frame(raw, "rak909")
+    assert not engine.is_own_echo_frame(raw, "g3909")
+    engine._note_own_send_finished(handle, pkt, sent=True)
+    assert engine.is_own_echo_frame(raw, "rak909")
+    # Zero-hop copies stay out of packet-record echo handling.
+    assert not engine._is_own_echo(pkt.calculate_packet_hash().hex().upper(), [], "rak909", pkt)
+
+
+def test_neighbour_repeat_of_own_send_is_not_own_echo():
+    pkt = _zero_hop_grp_txt()
+    engine, _ = _engine_with_own_send(pkt, "g3909")
+    repeat = bytes.fromhex("15013b") + bytes(range(1, 36))
+    assert not engine.is_own_echo_frame(repeat, "rak909")
+
+
+def test_failed_own_send_is_forgotten():
+    pkt = _zero_hop_grp_txt()
+    engine, handle = _engine_with_own_send(pkt, "g3909")
+    engine._note_own_send_finished(handle, pkt, sent=False)
+    assert not engine.is_own_echo_frame(pkt.write_to(), "rak909")
+
+
+@pytest.mark.asyncio
+async def test_companion_does_not_log_its_own_send_heard_by_sibling_radio():
+    pkt = _zero_hop_grp_txt()
+    engine, _ = _engine_with_own_send(pkt, "g3909")
+    fs = _server("0x10")
+    daemon = _daemon(fs)
+    daemon.repeater_handler = engine
+    raw = pkt.write_to()
+    await daemon._on_raw_rx_for_companions(raw, -10, 11.0, rx_radio_id="rak909")
+    fs.push_rx_raw.assert_not_called()
+    # Other companions still get the local-origin echo (SNR/RSSI 0).
+    await daemon._on_raw_rx_for_companions(raw, 0, 0.0, exclude_hash="0x20")
+    fs.push_rx_raw.assert_called_once_with(0.0, 0, raw)
+    # A neighbour's repeat is a real reception.
+    repeat = bytes.fromhex("15013b") + bytes(range(1, 36))
+    await daemon._on_raw_rx_for_companions(repeat, -80, -4.2, rx_radio_id="rak909")
+    assert fs.push_rx_raw.call_count == 2

@@ -1510,6 +1510,13 @@ class RepeaterDaemon:
         servers = getattr(self, "companion_frame_servers", [])
         if not servers:
             return
+        # A sibling radio hearing this node's own send is not a reception (a
+        # companion would log its own message as a 0-hop repeat at ~-10 dBm).
+        engine = getattr(self, "repeater_handler", None)
+        own_echo = getattr(engine, "is_own_echo_frame", None)
+        if exclude_hash is None and callable(own_echo) and own_echo(data, rx_radio_id) is True:
+            logger.debug("Raw RX log skipped: own send heard by %s", rx_radio_id)
+            return
         # Code, SNR and RSSI bytes precede the packet. Firmware logRxRaw() skips a
         # packet that does not fit one frame; clipping would leave a frame whose
         # MAC fails, so skip it quietly instead of warning for every large packet.

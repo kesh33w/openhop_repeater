@@ -1224,9 +1224,9 @@ class RepeaterHandler(BaseHandler):
         _, radio_ids = self._fabric_endpoints()
         if not radio_ids or len(radio_ids) < 2:
             return None
-        path_hashes = packet.get_path_hashes_hex()
-        if not path_hashes:
-            return None
+        # Zero-hop sends are kept too: _is_own_echo never matches them, but a
+        # co-hosted companion's raw RX log must not hear its own message.
+        path_hashes = packet.get_path_hashes_hex() or []
         key = (packet.calculate_packet_hash().hex().upper(), tuple(path_hashes))
         record = {"radio_id": radio_id, "started": time.monotonic(), "finished": None}
         sends = self._recent_own_tx.pop(key, [])
@@ -1296,7 +1296,13 @@ class RepeaterHandler(BaseHandler):
         # An unrelated prefix collision is ambiguous too; never claim a physical link.
         if path_hashes and self._is_crossing_route_prefix(path_hashes[-1], packet):
             return True
-        if rx_radio_id is None or not path_hashes or not self._recent_own_tx:
+        if not path_hashes:
+            return False
+        return self._heard_live_own_send((packet_hash, tuple(path_hashes)), rx_radio_id)
+
+    def _heard_live_own_send(self, key, rx_radio_id) -> bool:
+        """True when a radio other than the sender hears a live own send under ``key``."""
+        if rx_radio_id is None or not self._recent_own_tx:
             return False
         now = time.monotonic()
         while self._recent_own_tx:
@@ -1304,13 +1310,34 @@ class RepeaterHandler(BaseHandler):
             if any(self._own_send_is_live(record, now) for record in sends):
                 break
             self._recent_own_tx.popitem(last=False)
-        for record in self._recent_own_tx.get((packet_hash, tuple(path_hashes)), ()):
+        for record in self._recent_own_tx.get(key, ()):
             if not self._own_send_is_live(record, now):
                 continue
             sender = record["radio_id"]
             if sender is None or str(sender) != str(rx_radio_id):
                 return True
         return False
+
+    def is_own_echo_frame(self, data: bytes, rx_radio_id) -> bool:
+        """True when ``rx_radio_id`` is hearing one of this node's own sends unchanged.
+
+        Unlike :meth:`_is_own_echo` this includes zero-hop sends, such as a
+        co-hosted companion's message, which a sibling radio a metre away hears
+        at about -10 dBm. Companion raw RX logs use it: a MeshCore node never
+        hears its own transmission, and apps show such a copy as a 0-hop repeat.
+        """
+        if rx_radio_id is None or not self._recent_own_tx:
+            return False
+        packet = Packet()
+        try:
+            packet.read_from(data)
+            key = (
+                packet.calculate_packet_hash().hex().upper(),
+                tuple(packet.get_path_hashes_hex() or []),
+            )
+        except Exception:
+            return False
+        return self._heard_live_own_send(key, rx_radio_id)
 
     def record_duplicate(self, packet: Packet, rssi: int = 0, snr: float = 0.0) -> None:
         """Record a known-duplicate packet for UI/storage visibility without forwarding.
